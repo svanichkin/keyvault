@@ -1,0 +1,6 @@
+# keys and their parts never go into git
+*.kv
+*.p8
+*.pem
+service-account*.json
+parts/
