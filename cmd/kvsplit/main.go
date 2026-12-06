@@ -7,7 +7,7 @@
 //	kvsplit -apns AuthKey_ABC123DEFG.p8 -team TEAMID1234 -google service-account.json -out parts/
 //
 // It writes parts/relay.kv, parts/say.kv (each 0600) and parts/public.json
-// (the public keys). Build it with -tags purego.
+// (the public keys). Build it with -tags nobignum.
 package main
 
 import (

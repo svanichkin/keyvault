@@ -11,17 +11,17 @@ token together, and the key is never put together again.
   private exponent: d = d1 + d2; the two partial signatures multiplied are
   the ordinary one.
 
-Build and test with `-tags purego` (bron-crypto otherwise wants BoringSSL
+Build and test with `-tags nobignum` (bron-crypto otherwise wants BoringSSL
 through cgo):
 
 ```sh
-go test -tags purego ./...
+go test -tags nobignum ./...
 ```
 
 Split the real keys once, where they are whole, then put them away offline:
 
 ```sh
-go run -tags purego ./cmd/kvsplit -apns AuthKey_<KEYID>.p8 -team <TEAMID> \
+go run -tags nobignum ./cmd/kvsplit -apns AuthKey_<KEYID>.p8 -team <TEAMID> \
     -google service-account.json -out parts/
 ```
 
