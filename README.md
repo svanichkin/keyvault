@@ -30,6 +30,8 @@ It writes `parts/relay.kv` (for the relay), `parts/say.kv` (for Say), both
 It checks the Google shares sign as the key and that the APNs shards are of
 the key. `.gitignore` keeps keys and parts out of git.
 
-Not done yet: the signing over Yggdrasil between the relay and Say, Say's check of what it
-co-signs (only an APNs or Google token, short-lived), and keeping Say's share
-out of the binary in the clear.
+Signing between the relay and Say is package `cosign`: the relay proposes a
+token's signing input over the stream it shares with Say, and Say signs only
+an APNs or Google token made now (within 5 minutes), living at most an hour,
+of its key's team or account, for pushes alone. Say keeps its share sealed in
+its binary (AES-GCM, sealed at build time), never in the clear.
