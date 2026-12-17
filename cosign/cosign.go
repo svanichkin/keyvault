@@ -3,6 +3,8 @@ package cosign
 import (
 	"context"
 	"crypto"
+	stdecdsa "crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -33,7 +35,8 @@ const (
 	skew         = 5 * time.Minute
 	maxLife      = time.Hour
 	fcmScope     = "https://www.googleapis.com/auth/firebase.messaging"
-	KindAPNs     = "apns"
+	KindAPNs     = "apns"     // the relay ends the signing: only relays before KindAPNsSay ask it
+	KindAPNsSay  = "apns-say" // Say ends the signing (RelayAPNs)
 	KindGoogle   = "google"
 	protocolTime = 2 * time.Minute // a signing that takes longer is dropped
 )
@@ -147,7 +150,19 @@ func suite() (*ecdsa.Suite[*p256.Point, *p256.BaseFieldElement, *p256.Scalar], e
 	return ecdsa.NewSuite(p256.NewCurve(), crypto.SHA256.New)
 }
 
-// RelayAPNs makes an APNs provider token with Say on x: the relay's half.
+// RelayAPNs makes an APNs provider token with Say on x. Say ends with the
+// signature (Lindell17's primary) and sends it; the relay helps (the
+// secondary) and checks what comes back with the key's public half.
+//
+// Not the other way round: the party that ends a Lindell17 signing
+// decrypts the other's last message (c3), which carries no proof; a
+// malicious other party crafts it so that the signature comes out right
+// or wrong by one bit of the ending party's share, and learns the bit from
+// the outcome (the abort attack: Lindell's paper has the ending party
+// never sign again after a failure). Any caller is the relay's other
+// party, so the relay must not be the one that ends: as the secondary, its
+// messages are made by it alone, and nothing it does depends on what the
+// other party's are.
 func RelayAPNs(ctx context.Context, x *Conn, a *keyvault.APNs, now time.Time) (string, error) {
 	shard, err := a.LoadShard()
 	if err != nil {
@@ -157,7 +172,7 @@ func RelayAPNs(ctx context.Context, x *Conn, a *keyvault.APNs, now time.Time) (s
 	id := x.nextID()
 	in, release := x.newSigning(id)
 	defer release()
-	if err := sendRequest(x, id, KindAPNs, input); err != nil {
+	if err := sendRequest(x, id, KindAPNsSay, input); err != nil {
 		return "", err
 	}
 	ctx, cancel := context.WithTimeout(ctx, protocolTime)
@@ -172,21 +187,44 @@ func RelayAPNs(ctx context.Context, x *Conn, a *keyvault.APNs, now time.Time) (s
 	if err != nil {
 		return "", err
 	}
-	r, err := signing.NewPrimaryRunner(sctx, st, ecdsa2p.SayID, shard, fischlin.Name, rand.Reader, []byte(input))
+	r, err := signing.NewSecondaryRunner(sctx, st, ecdsa2p.SayID, shard, fischlin.Name, rand.Reader, []byte(input))
 	if err != nil {
 		return "", err
 	}
-	sig, err := r.Run(ctx, rt.Namespaced("sign"), nil)
+	if _, err := r.Run(ctx, rt.Namespaced("sign"), nil); err != nil {
+		return "", err
+	}
+	b, err := x.ReadControl(ctx)
 	if err != nil {
 		return "", err
 	}
-	if sig == nil {
+	var m signed
+	if json.Unmarshal(b, &m) != nil || m.Op != opSigned || m.ID != id {
 		return "", errors.New("cosign: no signature")
 	}
-	// JWS ES256: r and s, 32 bytes each.
-	raw := append(pad32(sig.R().Bytes()), pad32(sig.S().Bytes())...)
-	return input + "." + b64.EncodeToString(raw), nil
+	raw, err := b64.DecodeString(m.Sig)
+	if err != nil || len(raw) != 64 {
+		return "", errors.New("cosign: no signature")
+	}
+	pub := shard.PublicKeyValue().ToUncompressed()
+	px, py := elliptic.Unmarshal(elliptic.P256(), pub) //nolint:staticcheck // a P-256 point, checked on the curve
+	digest := sha256.Sum256([]byte(input))
+	if px == nil || !stdecdsa.Verify(&stdecdsa.PublicKey{Curve: elliptic.P256(), X: px, Y: py}, digest[:],
+		new(big.Int).SetBytes(raw[:32]), new(big.Int).SetBytes(raw[32:])) {
+		return "", errors.New("cosign: not the key's signature")
+	}
+	return input + "." + m.Sig, nil
 }
+
+// signed is Say's last message of an APNs signing it ends: the signature,
+// JWS ES256 (r and s, 32 bytes each), base64url.
+type signed struct {
+	Op  string `json:"op"` // opSigned
+	ID  uint32 `json:"id"`
+	Sig string `json:"sig"`
+}
+
+const opSigned = "signed"
 
 // RelayGoogle makes the JWT for an FCM access token with Say on x.
 func RelayGoogle(ctx context.Context, x *Conn, g *keyvault.Google, now time.Time) (string, error) {
@@ -251,7 +289,7 @@ func SayServe(ctx context.Context, x *Conn, p *keyvault.Party, req Request, now 
 			return err
 		}
 		return x.write(kindMPC, r.ID, part.Bytes())
-	case KindAPNs:
+	case KindAPNs, KindAPNsSay:
 		if p.APNs == nil {
 			return errors.New("cosign: no APNs shard")
 		}
@@ -276,12 +314,28 @@ func SayServe(ctx context.Context, x *Conn, p *keyvault.Party, req Request, now 
 		if err != nil {
 			return err
 		}
-		run, err := signing.NewSecondaryRunner(sctx, st, ecdsa2p.RelayID, shard, fischlin.Name, rand.Reader, []byte(r.Input))
+		if r.Kind == KindAPNs { // a relay before KindAPNsSay: it ends
+			run, err := signing.NewSecondaryRunner(sctx, st, ecdsa2p.RelayID, shard, fischlin.Name, rand.Reader, []byte(r.Input))
+			if err != nil {
+				return err
+			}
+			_, err = run.Run(ctx, rt.Namespaced("sign"), nil)
+			return err
+		}
+		run, err := signing.NewPrimaryRunner(sctx, st, ecdsa2p.RelayID, shard, fischlin.Name, rand.Reader, []byte(r.Input))
 		if err != nil {
 			return err
 		}
-		_, err = run.Run(ctx, rt.Namespaced("sign"), nil)
-		return err
+		sig, err := run.Run(ctx, rt.Namespaced("sign"), nil)
+		if err != nil {
+			return err
+		}
+		if sig == nil {
+			return errors.New("cosign: no signature")
+		}
+		raw := append(pad32(sig.R().Bytes()), pad32(sig.S().Bytes())...)
+		b, _ := json.Marshal(signed{Op: opSigned, ID: r.ID, Sig: b64.EncodeToString(raw)})
+		return x.WriteControl(b)
 	}
 	return errors.New("cosign: an unknown kind of token")
 }

@@ -1,9 +1,11 @@
 // Package cosign makes a push token's signature together over one
 // connection (a Yggdrasil TCP stream between the relay and Say): the relay
 // proposes the token, Say checks it is an APNs or Google token it may sign
-// (short-lived, of the key's team or account) and adds its part. The relay
-// ends with the signature; Say never sees the relay's part, nor the relay
-// Say's.
+// (short-lived, of the key's team or account) and adds its part. Google's
+// RSA signature the relay ends; APNs' ECDSA one Say ends and sends to the
+// relay, which checks it (RelayAPNs: the party that ends a Lindell17
+// signing must not be one anyone can play). Neither ever sees the other's
+// part.
 package cosign
 
 import (

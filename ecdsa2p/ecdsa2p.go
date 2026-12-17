@@ -1,8 +1,9 @@
 // Package ecdsa2p splits an existing P-256 key (APNs' .p8, ES256) between
-// two parties for Lindell17 two-party ECDSA (bron-crypto): the relay, which
-// ends with the signature (the primary), and Say, which helps make it (the
-// secondary). Neither shard alone signs, and the key is never put together
-// again: not in signing, not in memory.
+// two parties for Lindell17 two-party ECDSA (bron-crypto): the relay and
+// Say. Each shard has its own Paillier key and the other's share encrypted
+// under the other's, so either may end a signing (the primary); Say does
+// (cosign.RelayAPNs tells why). Neither shard alone signs, and the key is
+// never put together again: not in signing, not in memory.
 //
 // The shards are dealt once, where the whole key is (a trusted dealer: the
 // one splitting the key Apple issued), and the key is put away after.
@@ -34,8 +35,8 @@ type Shard = lindell17.Shard[*p256.Point, *p256.BaseFieldElement, *p256.Scalar]
 
 // The two parties.
 const (
-	RelayID = sharing.ID(1) // primary: ends with the signature
-	SayID   = sharing.ID(2) // secondary
+	RelayID = sharing.ID(1)
+	SayID   = sharing.ID(2)
 )
 
 // DealFromKey splits priv into the relay's and Say's shards. paillierBits
